@@ -1,0 +1,89 @@
+---
+title: "How SimulatorPreviewKit works: architecture overview"
+description: "Learn how SimulatorPreviewKit chains isolated simulator sessions, frame capture, and local HTTP serving into a single embeddable preview URL."
+---
+
+SimulatorPreviewKit gives your macOS app a single, composable path from an existing `.app` bundle to a live, interactive preview served over a local HTTP page. Rather than managing `simctl`, Apple's private simulator bridges, or an HTTP server yourself, you hand the package a `SimulatorPreviewApp` and receive back a URL you can load in any web container — `WKWebView`, `NSWindow`, or a system browser tab.
+
+## The five-step capability chain
+
+Every call to `LocalWebPreviewSession.start(app:)` executes the following chain in order:
+
+```text
+LocalWebPreviewSession.start(app:)
+  │
+  ├─ 1. Start an isolated simulator session
+  │       IsolatedSimulatorHostService.preparePreviewSession(app:preferredDeviceName:)
+  │
+  ├─ 2. Install and launch the .app bundle
+  │       simctl install + simctl launch (inside the isolated device set)
+  │
+  ├─ 3. Start frame capture
+  │       PreviewFrameProducer.start(session:)
+  │       SimulatorKitDisplayBridge → frames at configurable interval
+  │
+  ├─ 4. Start the local HTTP server
+  │       PreviewWebServer.start()
+  │       → returns http://127.0.0.1:<port>/
+  │
+  └─ 5. Input forwarding (active while session is running)
+          POST /input → PreviewInteractionEvent → SimulatorKitHIDBridge
+```
+
+Each step corresponds to a distinct module, which means you can replace or extend individual layers if you need to. Most integrations only touch step 1 and step 4 through the `LocalWebPreviewSession` facade.
+
+## What "isolated" means
+
+The package never touches your global simulator state. Instead of booting a device in your normal `~/Library/Developer/CoreSimulator/Devices` directory, it creates a private device set at a temporary path for each session. When you call `stop()`, that device set is torn down. The result is that:
+
+- Your existing simulators and their data are untouched.
+- Two preview sessions can run simultaneously without conflicting (give each a different port via `PreviewWebServerConfiguration`).
+- You do not accumulate orphaned simulator devices over time, as long as you call `stop()` before your process exits.
+
+<Warning>
+If your process exits without calling `stop()`, the isolated device set may remain on disk. Always call `await session.stop()` in your app's teardown path.
+</Warning>
+
+## The web preview model
+
+The URL returned by `start(app:)` points to a self-contained single-page application bundled inside the package itself (`EmbeddedWebAssets`). You do not need to serve any files from your own project.
+
+The page uses a two-tier display strategy:
+
+1. **HLS video stream (primary)** — The package produces an fMP4/HLS stream from captured frames. The page connects to `/stream.m3u8` and renders the live stream via a `<video>` element. This is the lowest-latency path.
+2. **Image polling (fallback)** — While the HLS stream is not yet ready (first startup, low-power mode, or stream error), the page polls `GET /frame` at the configured `frameIntervalNanoseconds` cadence and renders individual JPEG frames.
+
+The page automatically switches between the two modes; you do not need to configure anything on the web side.
+
+Input events (touch, scroll, keyboard) captured in the page are serialized as `PreviewInteractionEvent` values and posted to `POST /input`, where the package translates them into HID events and injects them into the simulator.
+
+## Web endpoint reference
+
+<Accordion title="Internal HTTP endpoints">
+
+These endpoints are part of the package's internal protocol between the embedded page and the server. They are subject to change between versions. The only stable contract for your integration is the `pageURL` returned by `start(app:)`.
+
+| Path | Method | Purpose |
+|------|--------|---------|
+| `/` | GET | Entry HTML for the single-page app |
+| `/styles.css` | GET | Page styles |
+| `/app.js` | GET | Frontend script |
+| `/stream/status` | GET | HLS stream readiness (`ready: true/false`) |
+| `/stream.m3u8` | GET | HLS playlist (returns `204` until ready) |
+| `/stream/init.mp4` | GET | fMP4 initialization segment |
+| `/stream/segments/*.m4s` | GET | HLS media segments |
+| `/frame` | GET | Current frame image for polling fallback |
+| `/input` | POST | Touch, scroll, and keyboard event ingestion |
+
+</Accordion>
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Session lifecycle" icon="rotate" href="/concepts/session-lifecycle">
+    Understand the init, start, active, and stop phases of a `LocalWebPreviewSession`.
+  </Card>
+  <Card title="Module structure" icon="boxes-stacked" href="/concepts/modules">
+    Learn which library product to depend on and what each module provides.
+  </Card>
+</CardGroup>

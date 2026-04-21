@@ -1,0 +1,157 @@
+---
+title: "LocalWebPreviewSession: start, stop, and manage previews"
+description: "The main entry point for SimulatorPreviewKit. Boots an isolated simulator, starts frame capture and a local HTTP server, and returns a page URL."
+---
+
+`LocalWebPreviewSession` is the primary class you interact with. It coordinates the full preview pipeline: it boots an isolated iOS Simulator, installs your app, starts continuous frame capture, launches the local web server, and returns the URL you load in a `WKWebView` or browser. The class is `final` and must be used from Swift concurrency contexts — `start` and `stop` are `async` and should be called from a `Task` or `async` function.
+
+```swift
+import SimulatorPreviewKit
+
+public final class LocalWebPreviewSession {
+    public init(
+        configuration: LocalWebPreviewConfiguration = .init(),
+        hostService: IsolatedSimulatorHostService = .init()
+    )
+
+    public func start(app: SimulatorPreviewApp) async throws -> URL
+    public func stop() async
+    public func pageURL() -> URL?
+    public func openSimulatorWindow() throws
+}
+```
+
+## Initializer
+
+<ParamField path="configuration" type="LocalWebPreviewConfiguration" default=".init()">
+  Controls the preferred simulator device, frame capture interval, and local web server address and port. Pass a custom value to override any of those defaults. See [`LocalWebPreviewConfiguration`](/api/local-web-preview-configuration).
+</ParamField>
+
+<ParamField path="hostService" type="IsolatedSimulatorHostService" default=".init()">
+  Manages the isolated simulator device set. The default value is appropriate for all standard use cases. You would only supply a custom instance when writing integration tests or mocking the simulator layer.
+</ParamField>
+
+<Note>
+Calling `LocalWebPreviewSession()` allocates the session object only — no simulator resources are created and no port is bound until you call `start(app:)`.
+</Note>
+
+## Methods
+
+### start(app:)
+
+```swift
+public func start(app: SimulatorPreviewApp) async throws -> URL
+```
+
+Boots the isolated simulator, installs your app, starts frame capture, and launches the local web server. Returns the URL of the preview page when all steps complete successfully. The returned URL is stable for the lifetime of the session; you can pass it directly to `WKWebView.load(_:)`.
+
+**Execution order**
+
+1. If a session is already active, `stop()` is called implicitly before proceeding.
+2. Creates an isolated simulator device set and boots the selected device.
+3. Installs and launches the `.app` bundle.
+4. Prepares the HID bridge for input forwarding.
+5. Starts continuous frame capture.
+6. Binds and starts the local HTTP server.
+7. Returns the page URL (e.g. `http://127.0.0.1:38888/`).
+
+<ParamField path="app" type="SimulatorPreviewApp" required>
+  A validated app descriptor created from a `.app` bundle URL. See [`SimulatorPreviewApp`](/api/simulator-preview-app).
+</ParamField>
+
+**Returns** — `URL` pointing to the preview page's HTML entry point.
+
+**Throws** — any error from the internal pipeline, including `PreviewError.invalidAppBundle`, `PreviewError.missingBundleIdentifier`, or a system error from `simctl` if no iOS Simulator runtime is installed.
+
+```swift
+let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+let app = try SimulatorPreviewApp(appBundleURL: appURL)
+
+let session = LocalWebPreviewSession()
+let pageURL = try await session.start(app: app)
+
+print("Preview available at: \(pageURL)")
+// http://127.0.0.1:38888/
+```
+
+<Note>
+Calling `start(app:)` on an already-active session is safe. It implicitly calls `stop()` first, so you do not need to stop manually before switching to a different app.
+</Note>
+
+---
+
+### stop()
+
+```swift
+public func stop() async
+```
+
+Stops frame capture, invalidates the HID bridge, shuts down the web server, and tears down the isolated simulator device set. After `stop()` returns, `pageURL()` returns `nil` and the HTTP port is released.
+
+`stop()` is idempotent — calling it multiple times or on a session that was never started produces no error.
+
+```swift
+await session.stop()
+```
+
+<Warning>
+Always call `await session.stop()` before your process exits. If the process terminates without calling `stop()`, the isolated simulator device set may remain in `~/Library/Developer/CoreSimulator` and accumulate across runs.
+</Warning>
+
+A typical teardown pattern using `NSApplicationDelegate`:
+
+```swift
+func applicationWillTerminate(_ notification: Notification) {
+    let semaphore = DispatchSemaphore(value: 0)
+    Task {
+        await session.stop()
+        semaphore.signal()
+    }
+    semaphore.wait()
+}
+```
+
+---
+
+### pageURL()
+
+```swift
+public func pageURL() -> URL?
+```
+
+Returns the preview page URL if the web server is currently running, or `nil` if the session has not been started or has been stopped. This method never starts or restarts the session — use it to retrieve the URL after an initial `start(app:)` call.
+
+```swift
+if let url = session.pageURL() {
+    webView.load(URLRequest(url: url))
+}
+```
+
+---
+
+### openSimulatorWindow()
+
+```swift
+public func openSimulatorWindow() throws
+```
+
+Exposes the isolated simulator device in `Simulator.app`, making it visible and interactive in the standard Xcode simulator UI. Use this when the preview page appears blank or unresponsive — it lets you confirm whether the app started correctly inside the isolated simulator without affecting the preview session.
+
+**Throws** if no session is currently active (i.e., `start(app:)` has not been called or `stop()` has already been called).
+
+```swift
+try session.openSimulatorWindow()
+```
+
+<Tip>
+`openSimulatorWindow()` is a debugging aid. You do not need to call it for normal preview operation.
+</Tip>
+
+## Lifecycle state summary
+
+| Phase | `pageURL()` | Resources allocated |
+|---|---|---|
+| After `init` | `nil` | None |
+| During `start(app:)` | `nil` | Partial (allocated progressively) |
+| Active — after `start(app:)` returns | Non-nil URL | Device set, frame capture, HTTP server, HID bridge |
+| After `stop()` | `nil` | None |

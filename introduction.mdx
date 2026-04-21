@@ -1,0 +1,51 @@
+---
+title: "SimulatorPreviewKit: iOS Simulator preview for macOS apps"
+description: "SimulatorPreviewKit is a macOS Swift Package that embeds an isolated iOS Simulator session and streams a live, interactive web preview to any host app."
+---
+
+SimulatorPreviewKit is a macOS Swift Package that handles the full pipeline from launching an isolated iOS Simulator session to serving a live, interactive preview through a local web page. You bring an existing `.app` bundle; the package takes care of everything else — spinning up a dedicated device set, capturing the screen, starting a local HTTP server, and forwarding your touches, scrolls, and keystrokes back to the simulator. Your host application only needs to load one URL.
+
+## Key capabilities
+
+SimulatorPreviewKit exposes a narrow, four-part capability chain:
+
+1. **Isolated simulator session** — a dedicated device set separate from your global Xcode simulators, so preview activity never pollutes your development environment.
+2. **Live screen capture** — continuous frame capture delivered as an HLS video stream, with automatic fallback to image-frame polling when the stream is not yet ready.
+3. **Interactive web preview** — a self-contained single-page app served at `http://127.0.0.1:<port>/` that you can load in any `WKWebView` or browser.
+4. **Input forwarding** — touch, scroll, and keyboard events posted to the page are translated and sent back to the simulator via Apple's HID bridge.
+
+## What SimulatorPreviewKit does not do
+
+Before adopting the package, confirm your use case fits within its boundaries:
+
+- It does **not** build `.app` bundles or manage code signing. You must supply a pre-built `.app`.
+- It does **not** provide remote or public-network access. The server binds to loopback (`127.0.0.1`) only.
+- It does **not** support platforms other than macOS as the host (Linux and Windows are out of scope).
+- It does **not** avoid Apple's private simulator and HID bridge APIs — those are a prerequisite, not a workaround.
+
+<Warning>
+SimulatorPreviewKit relies on Apple's private Simulator and HID bridge frameworks. It is intended for local macOS development tooling, not for production app distribution.
+</Warning>
+
+## Requirements
+
+Your machine must satisfy all of the following before calling `start(app:)`:
+
+- **macOS 13 or later** — declared in `Package.swift` as `platforms: [.macOS(.v13)]`.
+- **Xcode installed** — `simctl` and the Simulator runtime are provided by Xcode.
+- **At least one iOS Simulator runtime installed** — verify with `xcrun simctl list runtimes`.
+- **An existing `.app` bundle** — the package does not compile Swift projects.
+- **`CFBundleIdentifier` present in `Info.plist`** — required to install the app into the simulator.
+
+If any condition is not met, `start(app:)` will throw rather than attempt to patch your environment.
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Follow a five-minute end-to-end walkthrough: install the package, write the minimal Swift code, and load the preview URL in a WKWebView.
+  </Card>
+  <Card title="Installation" icon="package" href="/installation">
+    Add SimulatorPreviewKit to your Package.swift, understand all four library products, and confirm your system requirements.
+  </Card>
+</CardGroup>

@@ -1,0 +1,167 @@
+---
+title: "Understanding the LocalWebPreviewSession lifecycle"
+description: "A precise guide to every phase of a LocalWebPreviewSession — from object creation through active serving to safe teardown and resource cleanup."
+---
+
+A `LocalWebPreviewSession` moves through four distinct phases: created, starting, active, and stopped. Understanding the transition between each phase helps you integrate the session correctly and avoid leaving orphaned simulator device sets on disk.
+
+## Session API reference
+
+```swift
+public final class LocalWebPreviewSession {
+    public init(
+        configuration: LocalWebPreviewConfiguration = LocalWebPreviewConfiguration(),
+        hostService: IsolatedSimulatorHostService = IsolatedSimulatorHostService()
+    )
+
+    public func start(app: SimulatorPreviewApp) async throws -> URL
+    public func stop() async
+    public func pageURL() -> URL?
+    public func openSimulatorWindow() throws
+}
+```
+
+## Lifecycle phases
+
+<Steps>
+  <Step title="init — create the session object">
+    Calling `LocalWebPreviewSession()` allocates the session object and its internal collaborators, but allocates no simulator resources. No device set is created, no port is bound, and no background work starts.
+
+    ```swift
+    import SimulatorPreviewKit
+
+    let session = LocalWebPreviewSession()
+    ```
+
+    You can optionally pass a `LocalWebPreviewConfiguration` to set the preferred device name, frame interval, and web server port:
+
+    ```swift
+    let config = LocalWebPreviewConfiguration(
+        preferredDeviceName: "iPhone 15 Pro",
+        frameIntervalNanoseconds: 33_000_000,   // ~30 FPS
+        webServer: PreviewWebServerConfiguration(requestedPort: 38889)
+    )
+    let session = LocalWebPreviewSession(configuration: config)
+    ```
+
+    After `init`, `session.pageURL()` returns `nil`.
+  </Step>
+
+  <Step title="start(app:) — allocate resources and begin serving">
+    `start(app:)` is an `async throws` function. Internally it runs the following steps in order:
+
+    1. If a session is already active, it calls `stop()` implicitly before proceeding.
+    2. Creates an isolated simulator device set and boots the selected device via `IsolatedSimulatorHostService.preparePreviewSession(app:preferredDeviceName:)`.
+    3. Installs and launches your `.app` bundle inside the isolated session.
+    4. Prepares the HID bridge via `SimulatorKitHIDBridge.prepare(session:)`.
+    5. Starts frame capture via `PreviewFrameProducer.start(session:)`.
+    6. Starts the local HTTP server via `PreviewWebServer.start()`.
+    7. Returns the page URL.
+
+    ```swift
+    let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+    let app = try SimulatorPreviewApp(appBundleURL: appURL)
+
+    let pageURL = try await session.start(app: app)
+    print("Preview available at: \(pageURL)")
+    // e.g. http://127.0.0.1:38888/
+    ```
+
+    <Note>
+    Calling `start(app:)` on an already-active session implicitly calls `stop()` first. You do not need to stop manually before switching to a different app.
+    </Note>
+
+    If any step in the chain throws — for example because no iOS Simulator runtime is installed, or because `Info.plist` is missing a `CFBundleIdentifier` — the error propagates out of `start(app:)` and the session remains in the stopped state.
+  </Step>
+
+  <Step title="Active — serving frames and forwarding input">
+    Once `start(app:)` returns, the session is fully active:
+
+    - The local HTTP server is bound and serving the embedded single-page app.
+    - `PreviewFrameProducer` is continuously capturing simulator screen frames.
+    - The HLS video stream is being produced; the page falls back to frame polling until the stream is ready.
+    - Input events posted to `POST /input` are decoded and forwarded to the simulator via the HID bridge.
+
+    To retrieve the URL at any later point without triggering a restart, use `pageURL()`:
+
+    ```swift
+    if let url = session.pageURL() {
+        webView.load(URLRequest(url: url))
+    }
+    ```
+
+    `pageURL()` returns `nil` if the server is not running. It never restarts the session.
+
+    To expose the same isolated session in `Simulator.app` for manual debugging, call:
+
+    ```swift
+    try session.openSimulatorWindow()
+    ```
+
+    <Tip>
+    Use `openSimulatorWindow()` when the preview page appears blank or unresponsive — it lets you verify whether the app itself started correctly inside the isolated simulator.
+    </Tip>
+  </Step>
+
+  <Step title="stop() — release all resources">
+    Call `stop()` when you no longer need the preview. It stops frame capture, invalidates the HID bridge, stops the web server, and tears down the isolated simulator session.
+
+    ```swift
+    await session.stop()
+    ```
+
+    After `stop()` returns:
+
+    - `pageURL()` returns `nil`.
+    - The isolated device set has been removed.
+    - The HTTP port is released.
+
+    `stop()` is **idempotent**: calling it multiple times or on a session that was never started is safe and produces no error.
+
+    <Warning>
+    Always call `await session.stop()` before your process exits. If the process terminates without calling `stop()`, the isolated simulator device set may remain in `~/Library/Developer/CoreSimulator` and accumulate across runs.
+    </Warning>
+
+    A typical teardown pattern in a macOS app using `NSApplicationDelegate`:
+
+    ```swift
+    func applicationWillTerminate(_ notification: Notification) {
+        // Block termination until stop() completes.
+        let semaphore = DispatchSemaphore(value: 0)
+        Task {
+            await session.stop()
+            semaphore.signal()
+        }
+        semaphore.wait()
+    }
+    ```
+  </Step>
+</Steps>
+
+## Complete minimal integration
+
+```swift
+import Foundation
+import SimulatorPreviewKit
+
+let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+let app    = try SimulatorPreviewApp(appBundleURL: appURL)
+
+let session = LocalWebPreviewSession()
+let pageURL = try await session.start(app: app)
+
+// Hand pageURL to your WKWebView or open in a browser.
+print(pageURL)
+
+// On shutdown:
+await session.stop()
+```
+
+## Lifecycle state summary
+
+| Phase | `pageURL()` | Resources allocated |
+|-------|-------------|---------------------|
+| After `init` | `nil` | None |
+| During `start(app:)` | `nil` | Partial (allocated progressively) |
+| Active (after `start` returns) | Non-nil URL | Device set, frame capture, HTTP server, HID bridge |
+| After `stop()` | `nil` | None |

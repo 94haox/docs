@@ -1,0 +1,167 @@
+---
+title: "Get started with SimulatorPreviewKit"
+description: "Build a live iOS Simulator web preview in minutes: add the package, create a session, call start, and load the returned URL in a WKWebView."
+---
+
+This guide walks you through the shortest path to a running preview. By the end you will have a `LocalWebPreviewSession` streaming live simulator output into a `WKWebView` in your macOS host app. If you just want to validate the pipeline without writing any code first, jump to the [CLI demo](#validate-without-writing-code) section at the bottom.
+
+<Steps>
+
+  <Step title="Add SimulatorPreviewKit to your project">
+    Open your host app's `Package.swift` and add SimulatorPreviewKit as a dependency. Target the `main` branch to always pull the latest version.
+
+    ```swift
+    // swift-tools-version: 5.9
+    import PackageDescription
+
+    let package = Package(
+        name: "YourHostApp",
+        platforms: [.macOS(.v13)],
+        dependencies: [
+            .package(url: "https://github.com/94haox/simulator-preview-kit.git", branch: "main")
+        ],
+        targets: [
+            .target(
+                name: "YourHostApp",
+                dependencies: [
+                    .product(name: "SimulatorPreviewKit", package: "simulator-preview-kit")
+                ]
+            )
+        ]
+    )
+    ```
+
+    <Note>
+      Most host apps only need the top-level `SimulatorPreviewKit` product. See the [Installation](/installation) page for a description of all available library products.
+    </Note>
+  </Step>
+
+  <Step title="Create a SimulatorPreviewApp">
+    `SimulatorPreviewApp` wraps your existing `.app` bundle. Constructing it validates the path, reads `Info.plist`, and extracts the bundle identifier — no simulator is started yet.
+
+    ```swift
+    import SimulatorPreviewKit
+
+    let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+    let app = try SimulatorPreviewApp(appBundleURL: appURL)
+    ```
+
+    Construction throws `PreviewError.invalidAppBundle` if the path is not a `.app` directory, or `PreviewError.missingBundleIdentifier` if `CFBundleIdentifier` cannot be resolved from `Info.plist`.
+  </Step>
+
+  <Step title="Start a LocalWebPreviewSession">
+    `LocalWebPreviewSession` is the main entry point for host apps. Call `start(app:)` to boot the isolated simulator, install the app, start frame capture, and launch the local web server. The method returns the URL of the preview page.
+
+    ```swift
+    let session = LocalWebPreviewSession()
+    let pageURL = try await session.start(app: app)
+
+    print("Preview available at: \(pageURL)")
+    // e.g. http://127.0.0.1:38888/
+    ```
+
+    `start(app:)` is `async throws`. Run it in a `Task` or an `async` context. If the session is already running, it stops the previous session before starting the new one.
+
+    When you are done with the preview, release all resources explicitly:
+
+    ```swift
+    await session.stop()
+    ```
+
+    <Warning>
+      Always call `await session.stop()` before your process exits. Skipping it can leave the isolated simulator device set on disk.
+    </Warning>
+  </Step>
+
+  <Step title="Load the URL in a WKWebView">
+    Pass `pageURL` to any web container. `WKWebView` is the natural choice for a macOS app because it allows loopback connections without additional App Transport Security exceptions.
+
+    ```swift
+    import AppKit
+    import WebKit
+    import SimulatorPreviewKit
+
+    final class PreviewWindowController: NSWindowController {
+        private let session = LocalWebPreviewSession()
+        private let webView = WKWebView()
+
+        func open(appURL: URL) async throws {
+            let app = try SimulatorPreviewApp(appBundleURL: appURL)
+            let pageURL = try await session.start(app: app)
+
+            await MainActor.run {
+                webView.load(URLRequest(url: pageURL))
+                showWindow(nil)
+            }
+        }
+
+        func close() async {
+            await session.stop()
+        }
+    }
+    ```
+
+    <Tip>
+      If your host app runs in a sandbox, enable the `com.apple.security.network.client` entitlement so `WKWebView` can reach the loopback HTTP server.
+    </Tip>
+
+    The preview page is a self-contained single-page app. It streams simulator output via HLS video and automatically falls back to image-frame polling if the video stream is not yet ready. Touch, scroll, and keyboard events you send on the page are forwarded to the simulator in real time.
+  </Step>
+
+</Steps>
+
+## Complete minimal example
+
+Here is the full end-to-end code without the surrounding window controller scaffolding:
+
+```swift
+import Foundation
+import SimulatorPreviewKit
+
+@main
+struct Example {
+    static func main() async throws {
+        let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+
+        let app = try SimulatorPreviewApp(appBundleURL: appURL)
+        let preview = LocalWebPreviewSession()
+
+        let pageURL = try await preview.start(app: app)
+        print("Preview available at: \(pageURL)")
+
+        // Load pageURL in your WKWebView or open it in a browser.
+        // Clean up before exiting:
+        await preview.stop()
+    }
+}
+```
+
+## Validate without writing code
+
+The repository ships a CLI demo that exercises the full pipeline. Use it to confirm your environment is set up correctly before integrating the package into your own project.
+
+```bash
+swift run simulator-preview-demo --app /path/to/MyApp.app --open
+```
+
+If the pipeline succeeds, the command prints a URL like `http://127.0.0.1:38888/` and opens it in your default browser. Clicking inside the device area on the page forwards touch, scroll, and keyboard events to the simulator.
+
+The demo accepts several optional flags:
+
+| Flag | Description |
+| --- | --- |
+| `--app` | **Required.** Path to an existing `.app` bundle. |
+| `--port` | Local server port. Defaults to `38888`. |
+| `--device` | Simulator device name, e.g. `"iPhone 15 Pro"`. Defaults to an available iPhone. |
+| `--open` | Open the preview URL in your default browser after startup. |
+| `--embed` | Open a native window with an embedded `WKWebView`, simulating a host app container. |
+| `--frame-interval-ms` | Frame capture interval in milliseconds. Defaults to `120`. |
+
+```bash
+# Simulate a host app's embedded web container
+swift run simulator-preview-demo --app ./Build/MyApp.app --embed
+
+# Specify a device and reduce CPU load
+swift run simulator-preview-demo --app ./Build/MyApp.app \
+  --device "iPhone 15" --frame-interval-ms 200 --open
+```

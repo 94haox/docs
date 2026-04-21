@@ -1,0 +1,205 @@
+---
+title: "Troubleshoot common SimulatorPreviewKit setup issues"
+description: "Step-by-step fixes for the most frequent problems: start() errors, blank previews, unresponsive input, port conflicts, and leftover simulator device sets."
+---
+
+Most problems with SimulatorPreviewKit fall into one of five categories: errors thrown by `start(app:)`, a preview page that opens but shows no video, touch or click events that do not reach the simulator, port binding failures, and simulator device sets left behind on disk after an unclean exit. Work through the accordion that matches your symptom and follow the steps in order.
+
+<AccordionGroup>
+
+  <Accordion title="start(app:) throws an error">
+    `start(app:)` runs several setup steps in sequence, so the error message usually points to the exact step that failed. Check each of the following in order.
+
+    **Verify the `.app` path**
+
+    The path must point to an existing directory whose name ends in `.app`. `SimulatorPreviewApp` validates this at construction time and throws `invalidAppBundle` if either condition is not met.
+
+    ```swift
+    let app = try SimulatorPreviewApp(
+        appBundleURL: URL(fileURLWithPath: "/path/to/MyApp.app")
+    )
+    ```
+
+    **Check that `Info.plist` contains `CFBundleIdentifier`**
+
+    If `Info.plist` exists but does not contain a `CFBundleIdentifier` key, `SimulatorPreviewApp` throws `missingBundleIdentifier`. Open the plist and confirm the key is present, or pass the identifier explicitly:
+
+    ```swift
+    let app = try SimulatorPreviewApp(
+        appBundleURL: URL(fileURLWithPath: "/path/to/MyApp.app"),
+        bundleIdentifier: "com.example.myapp"
+    )
+    ```
+
+    **Confirm Xcode is installed**
+
+    SimulatorPreviewKit depends on `simctl`, which ships with Xcode's command-line tools. If `xcode-select` reports no active developer directory, install the tools:
+
+    ```bash
+    xcode-select --install
+    ```
+
+    **Confirm at least one iOS Simulator runtime is installed**
+
+    `start(app:)` needs a bootable device. List available runtimes to check:
+
+    ```bash
+    xcrun simctl list runtimes
+    ```
+
+    If the list is empty or shows no iOS runtimes, open Xcode → Settings → Platforms and download at least one iOS runtime.
+
+    **HID bridge errors**
+
+    If the error originates from `SimulatorKitHIDBridge.prepare(session:)`, the simulator either did not boot in time or a permissions issue prevented the bridge from attaching. Try calling `openSimulatorWindow()` after a successful `start(app:)` to verify the device is reachable, and check your process's entitlements if you are running in a sandboxed environment.
+
+    <Note>
+      If you are running inside a sandboxed macOS app, you need the `com.apple.security.network.client` entitlement to reach the loopback HTTP server that SimulatorPreviewKit starts.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Preview page opens but is blank or shows no video">
+    The preview page loads the embedded single-page app immediately, but the video stream and frame fallback both need the simulator app to have launched and produced at least one frame. Work through these diagnostic steps in order.
+
+    <Steps>
+      <Step title="Check /stream/status">
+        Open the `ready` field from the status endpoint:
+
+        ```bash
+        curl http://127.0.0.1:38888/stream/status
+        ```
+
+        If `ready` stays `false` for more than 30 seconds, the HLS stream has not started. Continue to the next step.
+      </Step>
+
+      <Step title="Check /stream.m3u8">
+        A `204 No Content` response means the HLS playlist is not yet available. This is normal for the first ~10–30 seconds while the simulator boots and the app launches. If it persists indefinitely, the frame producer is not generating segments.
+
+        ```bash
+        curl -I http://127.0.0.1:38888/stream.m3u8
+        ```
+      </Step>
+
+      <Step title="Check /frame">
+        The `/frame` endpoint serves a JPEG of the most recent captured frame. A `204` response means `PreviewFrameProducer` has not captured any frame yet.
+
+        ```bash
+        curl -I http://127.0.0.1:38888/frame
+        ```
+
+        If this also returns `204` after 30 seconds, the screen capture bridge is not producing frames.
+      </Step>
+
+      <Step title="Open the simulator window">
+        Call `openSimulatorWindow()` to expose the isolated session in `Simulator.app`. This lets you confirm whether the app itself launched correctly inside the simulator, independently of the web preview layer.
+
+        ```swift
+        try session.openSimulatorWindow()
+        ```
+
+        If the app is not visible or the simulator is still booting, the issue is in the simulator session setup, not the web server.
+      </Step>
+
+      <Step title="Wait for first frame">
+        Simulator boot and app launch can take up to 30 seconds on a cold start. If all three endpoints above return `204` but the simulator window shows the app running, wait a moment — the first frame should appear shortly and unblock the stream.
+      </Step>
+    </Steps>
+  </Accordion>
+
+  <Accordion title="Preview shows video but touch or click doesn't work">
+    Input forwarding goes through a separate path from video capture. A working video stream does not guarantee the HID bridge is active.
+
+    <Steps>
+      <Step title="Confirm the browser is sending POST /input">
+        Open your browser's DevTools → Network tab, then click inside the preview. You should see a `POST /input` request appear. If no request is sent, the frontend event listener is not firing — make sure you are clicking within the device bezel area (the simulated screen region), not on surrounding UI chrome.
+      </Step>
+
+      <Step title="Click inside the device bezel">
+        The touch-event listener is scoped to the simulated device screen. Clicks on the border or background of the preview page are intentionally ignored. Aim for the visible app content area inside the device frame.
+      </Step>
+
+      <Step title="Verify SimulatorKitHIDBridge.prepare(session:) succeeded">
+        HID bridge errors are surfaced inside `start(app:)`. If you caught and suppressed a non-fatal error from `start(app:)`, the bridge may not have attached. Check your logs for any error produced during the `SimulatorKitHIDBridge.prepare(session:)` step.
+
+        ```swift
+        // Ensure you do not ignore errors from start(app:)
+        let pageURL = try await session.start(app: app)
+        ```
+      </Step>
+
+      <Step title="Check keyboard input">
+        Keyboard forwarding relies on `DOMKeyboardMapper`, which covers a subset of DOM key codes. Keys outside the mapped set are silently ignored — this is a known limitation. See [Limitations](/troubleshooting/limitations) for details.
+      </Step>
+    </Steps>
+  </Accordion>
+
+  <Accordion title="Port already in use">
+    By default, `PreviewWebServer` requests port `38888`. If that port is occupied by another process (or another `LocalWebPreviewSession`), the server picks the next available port automatically and returns the actual URL from `start(app:)`.
+
+    **Explicit port assignment**
+
+    If you want a predictable port, pass a `PreviewWebServerConfiguration` with your preferred value:
+
+    ```swift
+    let config = LocalWebPreviewConfiguration(
+        webServer: PreviewWebServerConfiguration(requestedPort: 39001)
+    )
+    let session = LocalWebPreviewSession(configuration: config)
+    ```
+
+    **Always read the actual URL**
+
+    Regardless of the `requestedPort` value, always use the URL returned by `start(app:)` — or call `pageURL()` after startup — to get the port the server actually bound to:
+
+    ```swift
+    let pageURL = try await session.start(app: app)
+    // pageURL.port reflects the actual bound port, not necessarily requestedPort.
+    print(pageURL)
+    ```
+
+    <Tip>
+      When running multiple sessions in parallel, assign each a different `requestedPort` to avoid contention. Check `pageURL()` on each session after `start(app:)` returns to get its actual URL.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="Leftover simulator device sets on disk">
+    Each `LocalWebPreviewSession` creates an isolated simulator device set under `~/Library/Developer/CoreSimulator/Devices`. If your process exits without calling `stop()`, that device set is not cleaned up and accumulates across runs.
+
+    **Prevent it going forward**
+
+    Always call `stop()` before your process exits:
+
+    ```swift
+    await session.stop()
+    ```
+
+    In a macOS app, hook into `applicationWillTerminate(_:)`:
+
+    ```swift
+    func applicationWillTerminate(_ notification: Notification) {
+        let semaphore = DispatchSemaphore(value: 0)
+        Task {
+            await session.stop()
+            semaphore.signal()
+        }
+        semaphore.wait()
+    }
+    ```
+
+    **Clean up existing orphaned device sets**
+
+    If device sets have already accumulated, you can locate and delete them manually. Orphaned sets created by SimulatorPreviewKit will have names that include your app's bundle identifier or a generated identifier.
+
+    ```bash
+    # List device sets
+    ls ~/Library/Developer/CoreSimulator/Devices/
+    ```
+
+    Identify and remove directories that correspond to isolated preview sessions you no longer need. Be careful not to delete device sets belonging to your regular Xcode simulators.
+
+    <Warning>
+      Do not delete device sets that are still in use by an active session or by Xcode. Removing them while a session is running will corrupt that session.
+    </Warning>
+  </Accordion>
+
+</AccordionGroup>

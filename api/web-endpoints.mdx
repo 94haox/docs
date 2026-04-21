@@ -1,0 +1,115 @@
+---
+title: "HTTP endpoints served by the SimulatorPreviewKit server"
+description: "The full list of HTTP endpoints served by SimulatorPreviewKit's embedded web server, documented for diagnostics and advanced integration scenarios."
+---
+
+When `LocalWebPreviewSession.start(app:)` returns, the embedded HTTP server is bound and serving a set of endpoints under the base URL it returned. The only stable public contract is that base URL itself — load it in a `WKWebView` and the built-in single-page app handles everything else. The endpoints below are internal to that page and may change between releases.
+
+They are documented here for two narrow use cases: diagnosing a broken preview by inspecting individual endpoints directly, and building a custom frontend that integrates with the stream without using the default page.
+
+<Warning>
+These endpoints are internal implementation details. Their paths, response shapes, and behavior may change in any release without notice. Do not build production logic that depends on them — use the URL returned by `start(app:)` as your integration point.
+</Warning>
+
+## Base URL
+
+All paths below are relative to the URL returned by `LocalWebPreviewSession.start(app:)`. If `start(app:)` returns `http://127.0.0.1:38888/`, then `/stream.m3u8` is reachable at `http://127.0.0.1:38888/stream.m3u8`.
+
+## Page assets
+
+These endpoints serve the built-in single-page app.
+
+### `GET /`
+
+Returns the HTML entry point for the preview page. Load this URL in a `WKWebView` to get the full interactive preview experience, including the HLS video stream, image-frame fallback polling, and input forwarding.
+
+### `GET /styles.css`
+
+Returns the stylesheet for the built-in preview page.
+
+### `GET /app.js`
+
+Returns the JavaScript bundle for the built-in preview page, including the HLS player, fallback polling logic, and input event serialization.
+
+## Stream status
+
+### `GET /stream/status`
+
+Returns a JSON object describing the current state of the HLS stream. Poll this endpoint to determine when the stream is ready before attempting to play it.
+
+**Response**
+
+<ResponseField name="ready" type="boolean" required>
+  `true` when at least one HLS segment is available and the stream can be played. `false` during the initial startup period before the first segment is produced.
+</ResponseField>
+
+<ResponseField name="segmentCount" type="integer" required>
+  The number of HLS media segments that have been produced since the session started.
+</ResponseField>
+
+```json
+{
+  "ready": true,
+  "segmentCount": 12
+}
+```
+
+## HLS stream
+
+The following endpoints serve the HLS (HTTP Live Streaming) video output from the simulator's screen capture pipeline.
+
+### `GET /stream.m3u8`
+
+Returns the HLS playlist as `application/x-mpegURL`. Responds with `204 No Content` when the stream is not yet ready (i.e., `ready` is `false` in `/stream/status`). Feed this URL to an HLS-capable player once `ready` is `true`.
+
+### `GET /stream/init.mp4`
+
+Returns the fMP4 initialization segment required by HLS players before they can decode media segments. This segment contains codec and container metadata.
+
+### `GET /stream/segments/*.m4s`
+
+Returns individual fMP4 media segments referenced from the HLS playlist. Segment filenames follow a monotonically increasing naming scheme; the exact naming format is internal.
+
+<Note>
+The built-in page (`GET /`) automatically handles the `ready` check, stream startup, and fallback to image-frame polling. You only need to interact with the HLS endpoints directly if you are building a custom frontend.
+</Note>
+
+## Image frame fallback
+
+### `GET /frame`
+
+Returns the most recently captured simulator screen frame as an image. Responds with `204 No Content` when no frame is available yet. The built-in page uses this endpoint as a fallback polling mechanism while the HLS stream is initializing.
+
+The response `Content-Type` reflects the image format of the captured frame. Clients that implement their own fallback loop should poll this endpoint at the same interval as `frameIntervalNanoseconds` in the session configuration.
+
+## Input forwarding
+
+### `POST /input`
+
+Accepts touch, scroll, and keyboard events from the frontend page and forwards them to the simulator via the HID bridge. The request body is a JSON-encoded event descriptor. The exact schema is internal and subject to change.
+
+**Response codes**
+
+| Code | Meaning |
+|---|---|
+| `200` | Event accepted and forwarded. |
+| `400` | Malformed or unrecognized event payload. |
+| `503` | HID bridge not ready — the session is still starting up. |
+
+<Note>
+Input forwarding is handled automatically by the built-in page. You do not need to call `POST /input` unless you are replacing the default frontend entirely.
+</Note>
+
+## Endpoint summary
+
+| Path | Method | Description |
+|---|---|---|
+| `/` | GET | HTML entry point for the built-in preview page |
+| `/styles.css` | GET | Stylesheet for the built-in page |
+| `/app.js` | GET | JavaScript bundle for the built-in page |
+| `/stream/status` | GET | JSON stream readiness: `{"ready": bool, "segmentCount": int}` |
+| `/stream.m3u8` | GET | HLS playlist; `204` if not ready |
+| `/stream/init.mp4` | GET | HLS fMP4 initialization segment |
+| `/stream/segments/*.m4s` | GET | HLS media segments |
+| `/frame` | GET | Current frame as image; `204` if no frame available |
+| `/input` | POST | Forward touch, scroll, or keyboard events to the simulator |

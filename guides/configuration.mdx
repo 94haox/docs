@@ -1,0 +1,201 @@
+---
+title: "Configure SimulatorPreviewKit for your project's needs"
+description: "Tune device selection, frame rate, and server port via LocalWebPreviewConfiguration and PreviewWebServerConfiguration to match your host app's needs."
+---
+
+`LocalWebPreviewSession` works out of the box with sensible defaults, but you can customise its behaviour by passing a `LocalWebPreviewConfiguration` at construction time. This guide covers every available option, explains the trade-offs, and provides ready-to-use recipes for the most common scenarios.
+
+## Configuration types
+
+SimulatorPreviewKit exposes two configuration structs. `LocalWebPreviewConfiguration` is the top-level type you pass to `LocalWebPreviewSession`; it contains a nested `PreviewWebServerConfiguration` for HTTP server settings.
+
+### LocalWebPreviewConfiguration
+
+```swift
+public struct LocalWebPreviewConfiguration: Sendable {
+    public let preferredDeviceName: String?
+    public let frameIntervalNanoseconds: UInt64
+    public let webServer: PreviewWebServerConfiguration
+
+    public init(
+        preferredDeviceName: String? = nil,
+        frameIntervalNanoseconds: UInt64 = 16_000_000,
+        webServer: PreviewWebServerConfiguration = PreviewWebServerConfiguration()
+    )
+}
+```
+
+<AccordionGroup>
+
+  <Accordion title="preferredDeviceName" defaultOpen={true}>
+    **Type:** `String?` — **Default:** `nil`
+
+    The simulator device to use for the preview session, matched by name. Examples: `"iPhone 17"`, `"iPhone 15 Pro"`.
+
+    When `nil`, `LocalWebPreviewSession` picks an available iPhone from your installed runtimes using an internal priority order. Set this explicitly when you need a specific screen size or runtime version, or when you are running multiple sessions simultaneously and want each to target a different model.
+
+    ```swift
+    let config = LocalWebPreviewConfiguration(
+        preferredDeviceName: "iPhone 15 Pro"
+    )
+    ```
+
+    The name must match a device that is available in `xcrun simctl list devices available`. If the named device is not found, `start(app:)` throws.
+  </Accordion>
+
+  <Accordion title="frameIntervalNanoseconds" defaultOpen={true}>
+    **Type:** `UInt64` — **Default:** `16_000_000` (~60 FPS)
+
+    The interval between successive frame captures, expressed in nanoseconds. This value controls both the HLS video segment cadence and the image-frame polling fallback rate on the preview page.
+
+    | Value | Approximate FPS | Use case |
+    | ----- | --------------- | -------- |
+    | `16_000_000` | ~60 FPS | Smooth scrolling, animations |
+    | `33_000_000` | ~30 FPS | Balanced performance |
+    | `120_000_000` | ~8 FPS | Minimal CPU, CI / smoke testing |
+
+    Lower values produce smoother output but increase CPU and memory pressure. Raise the interval when running multiple sessions in parallel, when on battery power, or when the preview is used for functional verification rather than UI review.
+  </Accordion>
+
+  <Accordion title="webServer">
+    **Type:** `PreviewWebServerConfiguration` — **Default:** `PreviewWebServerConfiguration()`
+
+    The HTTP server settings. See [`PreviewWebServerConfiguration`](#previewwebserverconfiguration) below.
+  </Accordion>
+
+</AccordionGroup>
+
+### PreviewWebServerConfiguration
+
+```swift
+public struct PreviewWebServerConfiguration: Sendable {
+    public let host: String
+    public let requestedPort: UInt16
+
+    public init(
+        host: String = "127.0.0.1",
+        requestedPort: UInt16 = 38888
+    )
+}
+```
+
+<AccordionGroup>
+
+  <Accordion title="host" defaultOpen={true}>
+    **Type:** `String` — **Default:** `"127.0.0.1"`
+
+    The network interface the HTTP server binds to. The default loopback address keeps the server accessible only from the same machine.
+
+    <Warning>
+      Do not change `host` to `"0.0.0.0"` or any public address. SimulatorPreviewKit is not designed for remote access and has no authentication layer. It is intended exclusively for local macOS development.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="requestedPort" defaultOpen={true}>
+    **Type:** `UInt16` — **Default:** `38888`
+
+    The HTTP port the server attempts to bind. This is a preference, not a guarantee: if the port is already occupied, the server picks the next available port automatically.
+
+    Always call `session.pageURL()` after `start(app:)` returns to get the actual URL and port in use, rather than constructing the URL from `requestedPort`.
+
+    ```swift
+    let pageURL = try await session.start(app: app)
+    // Use pageURL — do not assume requestedPort was granted.
+    print(pageURL)
+    ```
+  </Accordion>
+
+</AccordionGroup>
+
+## Passing configuration to LocalWebPreviewSession
+
+Pass your configuration object to the `LocalWebPreviewSession` initializer. Configuration is read once at initialisation time and cannot be changed while a session is running.
+
+```swift
+import SimulatorPreviewKit
+
+let config = LocalWebPreviewConfiguration(
+    preferredDeviceName: "iPhone 15 Pro",
+    frameIntervalNanoseconds: 33_000_000,
+    webServer: PreviewWebServerConfiguration(requestedPort: 39000)
+)
+let session = LocalWebPreviewSession(configuration: config)
+
+let app = try SimulatorPreviewApp(appBundleURL: URL(fileURLWithPath: "/path/to/MyApp.app"))
+let pageURL = try await session.start(app: app)
+```
+
+To change configuration, stop the existing session, create a new `LocalWebPreviewSession` with the updated configuration, and call `start(app:)` again.
+
+## Common configuration patterns
+
+<Tabs>
+
+  <Tab title="Low CPU mode">
+    Reduce frame capture to approximately 8 FPS to minimise CPU and memory usage. Suitable for functional testing, CI pipelines, or running the preview in the background.
+
+    ```swift
+    let config = LocalWebPreviewConfiguration(
+        frameIntervalNanoseconds: 120_000_000  // ~8 FPS
+    )
+    let session = LocalWebPreviewSession(configuration: config)
+    ```
+  </Tab>
+
+  <Tab title="Specific device">
+    Target a named simulator model. Useful when your app has device-specific layouts or when you want a consistent screen size across runs.
+
+    ```swift
+    let config = LocalWebPreviewConfiguration(
+        preferredDeviceName: "iPhone 17"
+    )
+    let session = LocalWebPreviewSession(configuration: config)
+    ```
+  </Tab>
+
+  <Tab title="Multiple concurrent sessions">
+    Assign each session a unique port so they do not compete for `38888`. Check `pageURL()` after each `start(app:)` call to get the actual bound URL.
+
+    ```swift
+    let sessionA = LocalWebPreviewSession(
+        configuration: LocalWebPreviewConfiguration(
+            preferredDeviceName: "iPhone 15 Pro",
+            webServer: PreviewWebServerConfiguration(requestedPort: 38888)
+        )
+    )
+
+    let sessionB = LocalWebPreviewSession(
+        configuration: LocalWebPreviewConfiguration(
+            preferredDeviceName: "iPhone 17",
+            webServer: PreviewWebServerConfiguration(requestedPort: 38889)
+        )
+    )
+
+    let urlA = try await sessionA.start(app: appA)
+    let urlB = try await sessionB.start(app: appB)
+    ```
+  </Tab>
+
+  <Tab title="Smooth scrolling (default 60 FPS)">
+    Keep the default `frameIntervalNanoseconds` of `16_000_000` for the smoothest possible scrolling and animation preview. No explicit configuration needed.
+
+    ```swift
+    // Default configuration — 60 FPS, port 38888, loopback host.
+    let session = LocalWebPreviewSession()
+    ```
+
+    <Tip>
+      At 60 FPS, frame capture and HLS encoding can push CPU usage noticeably on older machines. If you notice thermal throttling, switch to 30 FPS (`33_000_000` ns) as a first step.
+    </Tip>
+  </Tab>
+
+</Tabs>
+
+## Configuration reference summary
+
+| Property | Type | Default | Notes |
+| -------- | ---- | ------- | ----- |
+| `preferredDeviceName` | `String?` | `nil` | `nil` picks the default available iPhone. |
+| `frameIntervalNanoseconds` | `UInt64` | `16_000_000` | Controls FPS. Higher value = lower CPU. |
+| `webServer.host` | `String` | `"127.0.0.1"` | Do not expose to non-loopback interfaces. |
+| `webServer.requestedPort` | `UInt16` | `38888` | Actual port may differ; check `pageURL()`. |

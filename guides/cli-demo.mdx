@@ -1,0 +1,142 @@
+---
+title: "Validate your setup with the simulator-preview-demo CLI"
+description: "Use the built-in simulator-preview-demo CLI tool to verify the full capture and serving pipeline without writing any Swift integration code first."
+---
+
+The repository ships a command-line tool called `simulator-preview-demo` that exercises the full pipeline — isolated simulator session, frame capture, local web server, and input forwarding — without requiring you to write any host-app integration code. Running it is the fastest way to confirm that your environment is configured correctly before you embed the preview in your own project.
+
+## Build and run
+
+<Steps>
+
+  <Step title="Clone the repository and build">
+    From the repository root, run a standard Swift build. The first build downloads package dependencies, compiles all modules, and produces the `simulator-preview-demo` executable.
+
+    ```bash
+    swift build
+    ```
+
+    You do not need to build before using `swift run` — the Swift Package Manager will build automatically — but running `swift build` first surfaces any compilation issues immediately.
+  </Step>
+
+  <Step title="Point the tool at your .app bundle">
+    Pass the path to an existing `.app` bundle with the required `--app` flag. Add `--open` to have the preview URL open automatically in your default browser once the pipeline is ready.
+
+    ```bash
+    swift run simulator-preview-demo --app /path/to/MyApp.app --open
+    ```
+
+    When the pipeline succeeds, the tool prints the preview URL to standard output and a status line to standard error:
+
+    ```text
+    http://127.0.0.1:38888/
+    App: My App (com.example.MyApp)
+    Press Ctrl+C to stop.
+    ```
+
+    The URL is the only output on stdout, so you can capture it in a shell script with `$(swift run simulator-preview-demo --app ...)`.
+
+    Press **Ctrl+C** to stop the session and clean up the isolated device set.
+  </Step>
+
+</Steps>
+
+## All CLI flags
+
+<Tabs>
+
+  <Tab title="Required">
+
+    | Flag | Description |
+    | ---- | ----------- |
+    | `--app <path>` | Path to the `.app` bundle to preview. The bundle must exist on disk and contain a valid `Info.plist` with `CFBundleIdentifier`. |
+
+  </Tab>
+
+  <Tab title="Optional">
+
+    | Flag | Default | Description |
+    | ---- | ------- | ----------- |
+    | `--port <number>` | `38888` | HTTP server port. If the port is already in use, the server picks the next available port and the actual URL is printed to stdout. |
+    | `--device <name>` | System default | Simulator device name, e.g. `"iPhone 17"` or `"iPhone 15 Pro"`. When omitted, the session picks an available iPhone automatically. |
+    | `--open` | off | Opens the preview URL in your default browser immediately after startup. |
+    | `--embed` | off | Launches a native macOS window with an embedded `WKWebView` that loads the preview page, simulating what a real host app container looks like. |
+    | `--frame-interval-ms <ms>` | `120` | Frame capture interval in milliseconds. Affects both the HLS segment cadence and the image-frame polling fallback. Lower values give smoother output at the cost of higher CPU usage. |
+
+  </Tab>
+
+</Tabs>
+
+## Common usage examples
+
+<CodeGroup>
+
+```bash Minimal smoke test
+# Start the preview and open it in your browser.
+swift run simulator-preview-demo \
+  --app ./Build/MyApp.app \
+  --open
+```
+
+```bash Simulate an embedded host-app container
+# Launch a native WKWebView window, matching what your host app will render.
+swift run simulator-preview-demo \
+  --app ./Build/MyApp.app \
+  --embed
+```
+
+```bash Specify a device and lower CPU usage
+# Target a specific simulator model and capture at ~5 FPS to reduce load.
+swift run simulator-preview-demo \
+  --app ./Build/MyApp.app \
+  --device "iPhone 15" \
+  --frame-interval-ms 200 \
+  --open
+```
+
+```bash Capture the URL for use in a script
+# Print only the URL and store it in a shell variable.
+PREVIEW_URL=$(swift run simulator-preview-demo --app ./Build/MyApp.app)
+echo "Preview running at $PREVIEW_URL"
+```
+
+</CodeGroup>
+
+## What the output looks like
+
+A successful run produces output in two streams:
+
+- **stdout** — the preview URL, e.g. `http://127.0.0.1:38888/`. This is intentionally the only thing on stdout so it is easy to capture in scripts.
+- **stderr** — a human-readable status line showing the app display name and bundle identifier, followed by a reminder to press Ctrl+C.
+
+```text
+http://127.0.0.1:38888/
+App: My App (com.example.MyApp)
+Press Ctrl+C to stop.
+```
+
+If `--embed` is passed, a native macOS window opens instead of keeping the process alive in the terminal. The window title shows the app display name followed by "Preview". Closing the window stops the session and exits the process.
+
+If `--open` is passed alongside `--embed`, the URL opens in your browser **and** the embedded window appears.
+
+<Note>
+  The `--frame-interval-ms` flag maps directly to `LocalWebPreviewConfiguration.frameIntervalNanoseconds` inside the demo: the millisecond value is multiplied by `1_000_000` before being passed to the session. The default of `120 ms` corresponds to approximately 8 FPS, which is intentionally conservative for a CLI smoke test.
+</Note>
+
+## Troubleshooting
+
+<AccordionGroup>
+
+  <Accordion title="error: missing --app argument">
+    The `--app` flag is required. Passing `--help` or omitting `--app` prints the usage string and exits with a non-zero status. Check that you are providing the full path to the `.app` bundle, including the `.app` extension.
+  </Accordion>
+
+  <Accordion title="The URL prints but the browser shows a blank page">
+    The web server started before the simulator finished booting. Reload the page after a few seconds. If it remains blank, call `--embed` to open the native window and check whether the app itself launched inside the simulator. For deeper diagnosis, see the [Troubleshooting](/troubleshooting/common-issues) guide.
+  </Accordion>
+
+  <Accordion title="Port conflict: the URL shows a different port than --port">
+    If the requested port is already occupied, the server binds to the next available port. The actual URL — including the real port — is always what is printed to stdout. Use that URL rather than constructing one from the `--port` flag value.
+  </Accordion>
+
+</AccordionGroup>

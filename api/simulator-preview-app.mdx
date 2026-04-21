@@ -1,0 +1,107 @@
+---
+title: "SimulatorPreviewApp: validate and wrap an .app bundle"
+description: "SimulatorPreviewApp wraps an iOS .app bundle and reads Info.plist at construction time to resolve the bundle identifier and display name."
+---
+
+`SimulatorPreviewApp` wraps an existing `.app` bundle and verifies it is suitable for use with `LocalWebPreviewSession`. Constructing a `SimulatorPreviewApp` value validates the path, reads `Info.plist`, and resolves the bundle identifier and display name — no simulator is booted at this point. If the bundle is not valid, the initializer throws immediately, so errors surface before any expensive async work begins.
+
+```swift
+import SimulatorPreviewKit
+
+public struct SimulatorPreviewApp: Equatable, Sendable {
+    public let appBundleURL: URL
+    public let bundleIdentifier: String
+    public let displayName: String
+
+    public init(
+        appBundleURL: URL,
+        bundleIdentifier: String? = nil,
+        displayName: String? = nil
+    ) throws
+}
+```
+
+## Properties
+
+<ResponseField name="appBundleURL" type="URL" required>
+  The file URL of the validated `.app` directory on disk.
+</ResponseField>
+
+<ResponseField name="bundleIdentifier" type="String" required>
+  The app's bundle identifier, resolved in the following order:
+
+  1. The `bundleIdentifier` argument passed to the initializer (if non-nil).
+  2. The `CFBundleIdentifier` key in the bundle's `Info.plist`.
+
+  If neither source provides a value, the initializer throws `PreviewError.missingBundleIdentifier`.
+</ResponseField>
+
+<ResponseField name="displayName" type="String" required>
+  A human-readable name for the app, resolved in the following order:
+
+  1. The `displayName` argument passed to the initializer (if non-nil).
+  2. `CFBundleDisplayName` from `Info.plist`.
+  3. `CFBundleName` from `Info.plist`.
+  4. The filename of the `.app` bundle without the `.app` extension.
+
+  Resolution always succeeds — at minimum the filename is used — so this property is never empty.
+</ResponseField>
+
+## Initializer
+
+<ParamField path="appBundleURL" type="URL" required>
+  A file URL pointing to an `.app` directory. The path must end in `.app` and the item at that path must be a directory. URLs that pass file-system validation but point to a non-directory (for example, a zip archive renamed to `.app`) will cause the initializer to throw `PreviewError.invalidAppBundle`.
+</ParamField>
+
+<ParamField path="bundleIdentifier" type="String?" default="nil">
+  An explicit bundle identifier to use instead of reading `CFBundleIdentifier` from `Info.plist`. Pass a non-nil value only when the bundle's `Info.plist` is absent or contains an incorrect identifier.
+</ParamField>
+
+<ParamField path="displayName" type="String?" default="nil">
+  An explicit display name to use instead of resolving from `Info.plist`. Pass a non-nil value to override the name shown in logs and diagnostics.
+</ParamField>
+
+**Throws**
+
+| Error | Condition |
+|---|---|
+| `PreviewError.invalidAppBundle` | The path does not end in `.app`, or the item at the path is not a directory. |
+| `PreviewError.missingBundleIdentifier` | No `bundleIdentifier` argument was supplied and `CFBundleIdentifier` is absent from `Info.plist`. |
+
+## Usage
+
+The typical pattern is to let the initializer read all metadata from `Info.plist`:
+
+```swift
+import SimulatorPreviewKit
+
+let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+let app = try SimulatorPreviewApp(appBundleURL: appURL)
+
+print(app.bundleIdentifier) // e.g. "com.example.MyApp"
+print(app.displayName)      // e.g. "My App"
+```
+
+To override the bundle identifier — for example when testing a build whose `Info.plist` contains a placeholder identifier:
+
+```swift
+let app = try SimulatorPreviewApp(
+    appBundleURL: appURL,
+    bundleIdentifier: "com.example.MyApp.staging"
+)
+```
+
+Pass the resulting value to `LocalWebPreviewSession.start(app:)`:
+
+```swift
+let session = LocalWebPreviewSession()
+let pageURL = try await session.start(app: app)
+```
+
+<Note>
+`SimulatorPreviewApp` conforms to `Equatable` and `Sendable`. Two instances are equal when their `appBundleURL`, `bundleIdentifier`, and `displayName` are all equal. You can safely pass instances across actor boundaries.
+</Note>
+
+<Warning>
+`SimulatorPreviewApp` validates the bundle path at construction time, but it does not verify that the binary inside the bundle is compiled for the simulator architecture. If the app binary is an arm64 device build that cannot run in the simulator, `start(app:)` will fail at install or launch time.
+</Warning>

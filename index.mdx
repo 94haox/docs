@@ -1,0 +1,46 @@
+---
+title: "SimulatorPreviewKit: iOS simulator preview in your app"
+description: "SimulatorPreviewKit is a macOS Swift Package that lets you embed a live, interactive iOS Simulator preview in any web container with a few lines of Swift."
+---
+
+SimulatorPreviewKit gives your macOS app the ability to launch an isolated iOS Simulator, capture its screen as a live video stream, and display the result in a local web page — all without touching Xcode or the user's global simulator state. Your host app gets back a single `URL` it can load in a `WKWebView`, and touch, scroll, and keyboard events flow back to the simulator automatically.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="bolt" href="/quickstart">
+    Get your first simulator preview running in under 5 minutes.
+  </Card>
+  <Card title="Installation" icon="package" href="/installation">
+    Add SimulatorPreviewKit to your Swift Package dependencies.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/local-web-preview-session">
+    Full reference for LocalWebPreviewSession and related types.
+  </Card>
+  <Card title="Embed a Preview" icon="window" href="/guides/embedding-preview">
+    Load the preview URL in a WKWebView inside your macOS app.
+  </Card>
+</CardGroup>
+
+## How it works
+
+SimulatorPreviewKit handles everything between handing it a `.app` bundle and getting back a URL:
+
+<Steps>
+  <Step title="Wrap your .app bundle">
+    Create a `SimulatorPreviewApp` pointing at your existing `.app` file. The package validates the bundle and reads its metadata automatically.
+  </Step>
+  <Step title="Start a preview session">
+    Call `LocalWebPreviewSession().start(app:)`. The package spins up an isolated simulator, installs and launches your app, starts capturing frames, and starts a local HTTP server.
+  </Step>
+  <Step title="Load the URL in your web container">
+    The `start` call returns a `URL` like `http://127.0.0.1:38888/`. Load it in a `WKWebView` (or open it in a browser) and you'll see a live, interactive preview.
+  </Step>
+  <Step title="Stop when done">
+    Call `session.stop()` to shut everything down cleanly. The isolated simulator device set is torn down automatically.
+  </Step>
+</Steps>
+
+## Requirements
+
+<Note>
+SimulatorPreviewKit requires macOS 13 or later, Xcode installed on the machine, and at least one iOS Simulator runtime. It does **not** build `.app` bundles — you supply one.
+</Note>

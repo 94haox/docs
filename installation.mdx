@@ -1,0 +1,97 @@
+---
+title: "Add SimulatorPreviewKit to your project"
+description: "Add SimulatorPreviewKit via Swift Package Manager, pick the right library product for your target, and confirm your macOS 13+ system requirements."
+---
+
+SimulatorPreviewKit is distributed exclusively through Swift Package Manager. There is no CocoaPods podspec, Carthage Cartfile, or binary XCFramework — you declare the GitHub repository as a dependency and SPM resolves everything else. This page covers the dependency declaration, the available library products, and the system requirements you need to satisfy before the package can run.
+
+## System requirements
+
+Confirm the following before adding the package:
+
+- **macOS 13 (Ventura) or later** on the machine running your host app. The package's minimum deployment target is `macOS(.v13)` as declared in `Package.swift`.
+- **Xcode installed** — `simctl`, the Simulator frameworks, and the HID bridge that SimulatorPreviewKit depends on are all shipped with Xcode, not the Command Line Tools alone.
+- **At least one iOS Simulator runtime installed** — you can verify with `xcrun simctl list runtimes`. If no runtime is listed as `(Ready)`, install one through Xcode → Settings → Platforms.
+
+<Note>
+The package does not check for these conditions at import time. Missing requirements surface as errors when you call `LocalWebPreviewSession.start(app:)`.
+</Note>
+
+## Adding the dependency
+
+In your host app's `Package.swift`, add SimulatorPreviewKit to the top-level `dependencies` array and then declare the product in the relevant target:
+
+```swift
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "YourHostApp",
+    platforms: [.macOS(.v13)],
+    dependencies: [
+        .package(url: "https://github.com/94haox/simulator-preview-kit.git", branch: "main")
+    ],
+    targets: [
+        .target(
+            name: "YourHostApp",
+            dependencies: [
+                .product(name: "SimulatorPreviewKit", package: "simulator-preview-kit")
+            ]
+        )
+    ]
+)
+```
+
+The `package:` label in `.product(name:package:)` must match the last path component of the URL with the `.git` suffix removed — in this case, `"simulator-preview-kit"`.
+
+After saving `Package.swift`, run `swift package resolve` (or let Xcode resolve it automatically) to fetch the source.
+
+## Available library products
+
+The package exposes four library products. In most cases you only need `SimulatorPreviewKit`.
+
+<CardGroup cols={2}>
+  <Card title="SimulatorPreviewKit" icon="layers">
+    The top-level host-facing interface. Re-exports `LocalWebPreviewSession` and `LocalWebPreviewConfiguration`. **Start here.** Pulling this product transitively includes the three lower-level libraries.
+  </Card>
+  <Card title="SimulatorPreviewCore" icon="cpu">
+    Manages the app bundle (`SimulatorPreviewApp`), isolated device sets, `simctl` invocations, and session lifecycle. Depend on this directly only if you need lower-level session control without the HTTP layer.
+  </Card>
+  <Card title="SimulatorPreviewBridge" icon="link">
+    Wraps Apple's private Simulator display and HID bridge frameworks. Provides frame capture (`PreviewFrameProducer`) and input forwarding (`SimulatorKitHIDBridge`). Depends on `SimulatorPreviewCore`.
+  </Card>
+  <Card title="SimulatorPreviewHTTP" icon="globe">
+    The local HTTP server (`PreviewWebServer`), embedded web assets, HLS stream endpoints, and the `POST /input` handler. Depends on both `SimulatorPreviewCore` and `SimulatorPreviewBridge`.
+  </Card>
+</CardGroup>
+
+<Tip>
+Unless you are building custom tooling that needs to intercept frames or replace the HTTP layer, depend only on `SimulatorPreviewKit` and call `LocalWebPreviewSession.start(app:)`. The three sub-libraries are implementation details and their public surfaces may change.
+</Tip>
+
+The full product-to-responsibility mapping is:
+
+| Product | Key types | Responsibility |
+| --- | --- | --- |
+| `SimulatorPreviewKit` | `LocalWebPreviewSession`, `LocalWebPreviewConfiguration` | Thin host-facing interface that wires the layers together |
+| `SimulatorPreviewCore` | `SimulatorPreviewApp`, `IsolatedSimulatorHostService`, `IsolatedSimulatorSession` | App bundle validation, `simctl`, isolated device sets, session lifecycle |
+| `SimulatorPreviewBridge` | `SimulatorKitDisplayBridge`, `SimulatorKitHIDBridge`, `PreviewFrameProducer` | Screen capture via Apple's private bridge, HID input forwarding |
+| `SimulatorPreviewHTTP` | `PreviewWebServer`, `SimpleHTTPServer`, `EmbeddedWebAssets` | Local HTTP server, HLS stream, frame fallback endpoint, input endpoint |
+
+## Declaring additional products
+
+If you have a specific reason to depend on a lower-level product directly, declare it alongside or instead of `SimulatorPreviewKit`:
+
+```swift
+.target(
+    name: "YourCustomTool",
+    dependencies: [
+        .product(name: "SimulatorPreviewCore", package: "simulator-preview-kit"),
+        .product(name: "SimulatorPreviewBridge", package: "simulator-preview-kit")
+    ]
+)
+```
+
+<Warning>
+`SimulatorPreviewBridge` uses Apple's private Simulator and HID bridge frameworks. Shipping a product that directly links these frameworks in a context outside of local development tooling may violate App Store guidelines.
+</Warning>

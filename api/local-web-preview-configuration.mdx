@@ -1,0 +1,98 @@
+---
+title: "LocalWebPreviewConfiguration: device, frame rate, and port"
+description: "Configure the preferred simulator device, frame capture rate, and web server address for a LocalWebPreviewSession before calling start."
+---
+
+`LocalWebPreviewConfiguration` is an immutable value type that collects all tunable settings for a `LocalWebPreviewSession`. You construct one and pass it to `LocalWebPreviewSession.init(configuration:)` before calling `start(app:)`. All parameters have defaults, so you only need to supply values you want to change. The configuration is consumed once at session startup — changes made after `start(app:)` is called have no effect.
+
+```swift
+import SimulatorPreviewKit
+
+public struct LocalWebPreviewConfiguration: Sendable {
+    public let preferredDeviceName: String?
+    public let frameIntervalNanoseconds: UInt64
+    public let webServer: PreviewWebServerConfiguration
+
+    public init(
+        preferredDeviceName: String? = nil,
+        frameIntervalNanoseconds: UInt64 = 16_000_000,
+        webServer: PreviewWebServerConfiguration = .init()
+    )
+}
+```
+
+## Properties
+
+<ResponseField name="preferredDeviceName" type="String?" required>
+  The name of the simulator device to target, or `nil` to let the session select an available iPhone automatically. When non-nil, the name must match a device type available in the installed iOS Simulator runtime (for example, `"iPhone 15 Pro"`). If the named device is not available, `start(app:)` falls back to automatic selection.
+</ResponseField>
+
+<ResponseField name="frameIntervalNanoseconds" type="UInt64" required>
+  The minimum time between consecutive screen captures, expressed in nanoseconds. The default is `16_000_000` ns (~60 FPS). Increasing this value reduces CPU and memory pressure at the cost of a lower perceived frame rate in the preview.
+</ResponseField>
+
+<ResponseField name="webServer" type="PreviewWebServerConfiguration" required>
+  The host and port configuration for the local HTTP server. See [`PreviewWebServerConfiguration`](/api/preview-web-server-configuration).
+</ResponseField>
+
+## Initializer
+
+<ParamField path="preferredDeviceName" type="String?" default="nil">
+  The simulator device name to use. Pass `nil` to auto-select an available iPhone. The name must match a device listed by `xcrun simctl list devices` for the installed runtime — for example `"iPhone 15"` or `"iPhone 15 Pro"`.
+</ParamField>
+
+<ParamField path="frameIntervalNanoseconds" type="UInt64" default="16_000_000">
+  Minimum nanoseconds between frame captures. The default of `16_000_000` ns targets approximately 60 frames per second. Common alternative values:
+
+  | Target FPS | Value (ns) |
+  |---|---|
+  | 60 FPS (default) | `16_000_000` |
+  | 30 FPS | `33_000_000` |
+  | 15 FPS | `66_000_000` |
+</ParamField>
+
+<ParamField path="webServer" type="PreviewWebServerConfiguration" default=".init()">
+  Host and port settings for the embedded HTTP server. The default binds to `127.0.0.1:38888`. See [`PreviewWebServerConfiguration`](/api/preview-web-server-configuration) for all options.
+</ParamField>
+
+## Usage
+
+Use the default configuration when the built-in defaults suit your needs:
+
+```swift
+import SimulatorPreviewKit
+
+let session = LocalWebPreviewSession()
+// Equivalent to:
+let session = LocalWebPreviewSession(configuration: LocalWebPreviewConfiguration())
+```
+
+Target a specific simulator device and reduce the frame rate to lower CPU usage:
+
+```swift
+let config = LocalWebPreviewConfiguration(
+    preferredDeviceName: "iPhone 15 Pro",
+    frameIntervalNanoseconds: 33_000_000  // ~30 FPS
+)
+let session = LocalWebPreviewSession(configuration: config)
+```
+
+Combine a custom device, frame rate, and server port:
+
+```swift
+let config = LocalWebPreviewConfiguration(
+    preferredDeviceName: "iPhone 15",
+    frameIntervalNanoseconds: 33_000_000,
+    webServer: PreviewWebServerConfiguration(requestedPort: 38889)
+)
+let session = LocalWebPreviewSession(configuration: config)
+let pageURL = try await session.start(app: app)
+```
+
+<Tip>
+If you run multiple preview sessions concurrently — for example in a test harness — give each session a distinct `requestedPort` to avoid port conflicts. The actual bound port is always reflected in the URL returned by `start(app:)`.
+</Tip>
+
+<Note>
+`LocalWebPreviewConfiguration` is `Sendable`. You can safely create it on one actor and pass it to another before constructing a session.
+</Note>

@@ -1,0 +1,199 @@
+---
+title: "Embed a live iOS Simulator preview in your macOS app"
+description: "Add an interactive iOS Simulator preview to any macOS host app: create a session, call start, and load the returned URL in a WKWebView."
+---
+
+Embedding a live iOS Simulator preview in your macOS app comes down to four objects working together: a `SimulatorPreviewApp` that describes your `.app` bundle, a `LocalWebPreviewSession` that owns the pipeline, a `URL` that `start(app:)` hands back to you, and a `WKWebView` that displays it. This guide walks through each step and covers sandbox entitlements, SwiftUI integration, debugging with `openSimulatorWindow()`, and running multiple sessions in parallel.
+
+<Steps>
+
+  <Step title="Create a SimulatorPreviewApp pointing to your .app bundle">
+    `SimulatorPreviewApp` validates the path, reads `Info.plist`, and extracts the bundle identifier. No simulator is started at this point.
+
+    ```swift
+    import SimulatorPreviewKit
+
+    let appURL = URL(fileURLWithPath: "/path/to/MyApp.app")
+    let app = try SimulatorPreviewApp(appBundleURL: appURL)
+    ```
+
+    Construction throws if the path is not a `.app` directory (`PreviewError.invalidAppBundle`) or if `CFBundleIdentifier` is absent from `Info.plist` (`PreviewError.missingBundleIdentifier`).
+
+    You can also supply the bundle identifier and display name explicitly if your `Info.plist` does not include them:
+
+    ```swift
+    let app = try SimulatorPreviewApp(
+        appBundleURL: appURL,
+        bundleIdentifier: "com.example.MyApp",
+        displayName: "My App"
+    )
+    ```
+  </Step>
+
+  <Step title="Create a LocalWebPreviewSession">
+    `LocalWebPreviewSession` is the main entry point for host apps. Creating one with the default initializer is all you need for most cases.
+
+    ```swift
+    let session = LocalWebPreviewSession()
+    ```
+
+    To customise the target device or frame rate, pass a `LocalWebPreviewConfiguration`:
+
+    ```swift
+    let config = LocalWebPreviewConfiguration(
+        preferredDeviceName: "iPhone 15 Pro",
+        frameIntervalNanoseconds: 33_000_000  // ~30 FPS
+    )
+    let session = LocalWebPreviewSession(configuration: config)
+    ```
+
+    See the [Configuration guide](/guides/configuration) for the full list of options.
+  </Step>
+
+  <Step title="Call start(app:) and receive the preview URL">
+    `start(app:)` boots the isolated simulator, installs the app, starts frame capture, and launches the local HTTP server. It returns the URL you load in your web view.
+
+    ```swift
+    let pageURL = try await session.start(app: app)
+    // e.g. http://127.0.0.1:38888/
+    ```
+
+    The method is `async throws`. Call it from a `Task` or inside another `async` function. If a session is already running when you call `start(app:)`, it stops the previous session automatically before starting the new one.
+
+    <Warning>
+      Always call `await session.stop()` before your process exits. Skipping it can leave the isolated simulator device set on disk.
+    </Warning>
+  </Step>
+
+  <Step title="Load the URL in a WKWebView">
+    Pass `pageURL` to a `WKWebView`. The preview page is a self-contained single-page app that handles HLS video streaming, frame-polling fallback, and input forwarding automatically.
+
+    ```swift
+    import AppKit
+    import WebKit
+    import SimulatorPreviewKit
+
+    final class PreviewWindowController: NSWindowController {
+        private let session = LocalWebPreviewSession()
+        private let webView = WKWebView()
+
+        func open(appURL: URL) async throws {
+            let app = try SimulatorPreviewApp(appBundleURL: appURL)
+            let pageURL = try await session.start(app: app)
+
+            await MainActor.run {
+                webView.load(URLRequest(url: pageURL))
+                showWindow(nil)
+            }
+        }
+
+        func close() async {
+            await session.stop()
+        }
+    }
+    ```
+
+    `WKWebView` allows loopback connections without any App Transport Security exceptions, so no extra configuration is required for the web view itself.
+
+    <Note>
+      If your host app runs in a sandbox, add the `com.apple.security.network.client` entitlement to your `.entitlements` file. Without it, `WKWebView` cannot reach the loopback HTTP server that `LocalWebPreviewSession` binds.
+    </Note>
+  </Step>
+
+  <Step title="Call stop() when the window closes or the object deallocates">
+    Tear down the session when the user closes the preview window or your object goes away.
+
+    ```swift
+    func close() async {
+        await session.stop()
+    }
+    ```
+
+    `stop()` is idempotent — calling it multiple times or on a session that was never started is always safe. After it returns, `session.pageURL()` returns `nil` and the isolated device set is removed from disk.
+  </Step>
+
+</Steps>
+
+## SwiftUI integration
+
+If your host app uses SwiftUI, wrap `WKWebView` in an `NSViewRepresentable` and drive the session from a view model or `@StateObject`.
+
+```swift
+import SwiftUI
+import WebKit
+
+struct SimulatorWebView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> WKWebView {
+        let webView = WKWebView()
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        // Reload only when the URL actually changes.
+        if nsView.url != url {
+            nsView.load(URLRequest(url: url))
+        }
+    }
+}
+```
+
+Use it in a SwiftUI view once you have a `pageURL`:
+
+```swift
+if let pageURL = viewModel.pageURL {
+    SimulatorWebView(url: pageURL)
+        .frame(minWidth: 390, minHeight: 844)
+}
+```
+
+## Debugging with openSimulatorWindow()
+
+When the preview page appears blank or unresponsive, call `openSimulatorWindow()` to expose the isolated simulator session in `Simulator.app`. This lets you verify whether the app itself launched correctly before investigating the frame-capture or web-server layer.
+
+```swift
+// Call this while the session is active.
+try session.openSimulatorWindow()
+```
+
+`openSimulatorWindow()` throws `PreviewError` if there is no active session. It has no effect on the running web preview — you can keep the `WKWebView` open alongside the simulator window.
+
+<Tip>
+  Use `openSimulatorWindow()` together with Xcode's simulator controls to test interactions that are difficult to reproduce through the web preview, such as system alerts and biometric prompts.
+</Tip>
+
+## Running multiple simultaneous sessions
+
+Each `LocalWebPreviewSession` instance manages its own isolated device set, frame-capture pipeline, and HTTP server. To run several sessions at the same time, give each one a different `requestedPort` so they do not compete for the same port.
+
+```swift
+let sessionA = LocalWebPreviewSession(
+    configuration: LocalWebPreviewConfiguration(
+        preferredDeviceName: "iPhone 15 Pro",
+        webServer: PreviewWebServerConfiguration(requestedPort: 38888)
+    )
+)
+
+let sessionB = LocalWebPreviewSession(
+    configuration: LocalWebPreviewConfiguration(
+        preferredDeviceName: "iPhone 17",
+        webServer: PreviewWebServerConfiguration(requestedPort: 38889)
+    )
+)
+
+let urlA = try await sessionA.start(app: appA)
+let urlB = try await sessionB.start(app: appB)
+```
+
+<Note>
+  `requestedPort` is a preference, not a guarantee. If the port is already in use, the server binds to the next available port. Call `session.pageURL()` after `start(app:)` to retrieve the actual URL and port that are in use.
+</Note>
+
+Stop each session independently when you are done with it:
+
+```swift
+await sessionA.stop()
+await sessionB.stop()
+```

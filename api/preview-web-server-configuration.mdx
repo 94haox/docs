@@ -1,0 +1,83 @@
+---
+title: "PreviewWebServerConfiguration: host and port for the server"
+description: "Set the bind address and preferred port for the embedded HTTP server that serves the interactive simulator preview page to your WKWebView."
+---
+
+`PreviewWebServerConfiguration` controls the network address and port that the embedded HTTP server binds to. You pass it as the `webServer` property of a [`LocalWebPreviewConfiguration`](/api/local-web-preview-configuration). In most cases the defaults — loopback address `127.0.0.1` and port `38888` — require no adjustment. The settings that are most likely to change in practice are the port, when you need to run multiple sessions side by side, or the port alone to avoid a known conflict with another process on your machine.
+
+```swift
+import SimulatorPreviewKit
+
+public struct PreviewWebServerConfiguration: Sendable {
+    public let host: String
+    public let requestedPort: UInt16
+
+    public init(
+        host: String = "127.0.0.1",
+        requestedPort: UInt16 = 38888
+    )
+}
+```
+
+## Properties
+
+<ResponseField name="host" type="String" required>
+  The IP address the HTTP server binds to. The default and only supported value is `"127.0.0.1"` (IPv4 loopback). Do not change this to `"0.0.0.0"` or any external interface — the server is not designed for remote access and its internal protocol is not authenticated.
+</ResponseField>
+
+<ResponseField name="requestedPort" type="UInt16" required>
+  The preferred TCP port for the HTTP server. The default is `38888`. If the requested port is already in use when `start(app:)` is called, the server automatically selects an available port. Always read the actual bound port from the URL returned by `start(app:)` or from `pageURL()` rather than assuming the requested port was granted.
+</ResponseField>
+
+## Initializer
+
+<ParamField path="host" type="String" default='"127.0.0.1"'>
+  The bind address for the HTTP server. Must be a valid IPv4 or IPv6 loopback address. The only tested and supported value is `"127.0.0.1"`.
+</ParamField>
+
+<ParamField path="requestedPort" type="UInt16" default="38888">
+  The preferred port to bind. The server treats this as a preference, not a requirement. If the port is taken, the server selects another available port automatically. The actual port in use is always reflected in the URL returned by `start(app:)`.
+</ParamField>
+
+<Warning>
+Do not set `host` to `"0.0.0.0"` or any non-loopback address. The web server serves internal HLS segments and an input forwarding endpoint — neither is designed or hardened for access from other machines on the network.
+</Warning>
+
+## Usage
+
+Use the default configuration when port `38888` is available on your machine:
+
+```swift
+import SimulatorPreviewKit
+
+let serverConfig = PreviewWebServerConfiguration()
+// Binds to 127.0.0.1:38888 (if available)
+```
+
+Specify a different port to avoid a conflict with another local service:
+
+```swift
+let serverConfig = PreviewWebServerConfiguration(requestedPort: 38889)
+```
+
+Combine with `LocalWebPreviewConfiguration` and pass to a session:
+
+```swift
+let config = LocalWebPreviewConfiguration(
+    webServer: PreviewWebServerConfiguration(requestedPort: 38889)
+)
+let session = LocalWebPreviewSession(configuration: config)
+let pageURL = try await session.start(app: app)
+
+// pageURL reflects the actual bound port, which may differ from 38889
+// if that port was also unavailable:
+print(pageURL) // e.g. http://127.0.0.1:38890/
+```
+
+<Tip>
+When running multiple preview sessions in parallel — for example in an automated test suite — assign each session a distinct `requestedPort` starting value. Even if all ports happen to be free, this makes it easier to correlate log output with the correct session.
+</Tip>
+
+<Note>
+`PreviewWebServerConfiguration` is `Sendable` and `Equatable`. You can compare two configurations for equality and safely pass values across actor boundaries.
+</Note>

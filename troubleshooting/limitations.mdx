@@ -1,0 +1,124 @@
+---
+title: "Known limitations and boundaries of SimulatorPreviewKit"
+description: "A clear account of what SimulatorPreviewKit does not do, so you can plan integrations and build the right wrappers for your specific use case."
+---
+
+SimulatorPreviewKit is scoped to one specific capability chain: take a pre-built `.app` bundle, run it in an isolated local simulator session, and expose the screen and input through a local web page. Everything outside that chain is an explicit non-goal. Understanding these boundaries upfront saves you from building on assumptions the package does not support.
+
+<AccordionGroup>
+
+  <Accordion title="Does not build .app bundles">
+    SimulatorPreviewKit requires a pre-built `.app` directory as its input. It does not compile Swift source code, invoke Xcode build schemes, manage code signing, or produce a `.app` from your project.
+
+    You are responsible for producing the `.app` bundle — through `xcodebuild`, Xcode itself, or any other build pipeline — before calling `SimulatorPreviewApp(appBundleURL:)`.
+
+    ```swift
+    // You must supply a .app that already exists on disk.
+    let app = try SimulatorPreviewApp(
+        appBundleURL: URL(fileURLWithPath: "/path/to/MyApp.app")
+    )
+    ```
+
+    If the path does not exist or is not a `.app` directory, `SimulatorPreviewApp` throws `invalidAppBundle` immediately.
+  </Accordion>
+
+  <Accordion title="No remote or public network access">
+    The web server binds to `127.0.0.1` (loopback) by default. This is intentional: SimulatorPreviewKit has no authentication layer and is designed exclusively for local macOS development.
+
+    The `host` field in `PreviewWebServerConfiguration` exists as a configuration point but changing it to `0.0.0.0` or any non-loopback address is unsupported.
+
+    ```swift
+    public struct PreviewWebServerConfiguration: Sendable {
+        public let host: String          // default "127.0.0.1" — do not change
+        public let requestedPort: UInt16 // default 38888
+    }
+    ```
+
+    <Warning>
+      Do not set `host` to `"0.0.0.0"` or a public IP address. The package provides no access control, and exposing the server to a network interface makes the simulator screen and input endpoints accessible to any process or machine that can reach that interface.
+    </Warning>
+
+    If you need to share a simulator preview over a network, build a proxying layer in your own host application rather than changing the `host` value here.
+  </Accordion>
+
+  <Accordion title="macOS only — no Linux, Windows, or iOS host support">
+    SimulatorPreviewKit requires macOS 13 or later. The package's `Package.swift` declares:
+
+    ```swift
+    platforms: [.macOS(.v13)]
+    ```
+
+    Running on Linux or Windows is not possible: the package depends on Apple frameworks (`CoreSimulator`, `SimulatorKit`) that are only available on macOS. Using a macOS device as the host to preview an app running on an iOS simulator is the only supported topology.
+  </Accordion>
+
+  <Accordion title="Relies on Apple private frameworks">
+    Screen capture and input forwarding both depend on private simulator and HID bridge APIs (`SimulatorKit`, `CoreSimulator` private surfaces). There is no public Apple API that provides equivalent access for this use case.
+
+    As a result:
+
+    - Future Xcode or macOS updates may change or remove these private APIs, which could break SimulatorPreviewKit without warning.
+    - There is no alternative implementation path that avoids private APIs.
+
+    If a new Xcode release breaks the package, the fix requires updating the bridge layer to match the new private API surface.
+  </Accordion>
+
+  <Accordion title="No test or replay framework">
+    SimulatorPreviewKit does not include screenshot diffing, event recording, event replay, or assertion utilities. It captures frames and forwards input — nothing more.
+
+    If you need any of the following, you must build them on top of the package in your own codebase:
+
+    - Comparing a preview frame against a reference screenshot
+    - Recording a sequence of input events and replaying it
+    - Asserting that a specific UI element is visible
+    - Automated visual regression testing
+
+    The `/frame` endpoint returns the current frame as a JPEG, which you can use as a starting point for screenshot capture in your own wrapper.
+
+    ```bash
+    # Fetch the current frame as a JPEG
+    curl http://127.0.0.1:38888/frame -o screenshot.jpg
+    ```
+  </Accordion>
+
+  <Accordion title="One app per LocalWebPreviewSession instance">
+    Each `LocalWebPreviewSession` instance manages one app at a time. Calling `start(app:)` on an already-active session implicitly stops the current session before starting the new one.
+
+    ```swift
+    public final class LocalWebPreviewSession {
+        public func start(app: SimulatorPreviewApp) async throws -> URL
+        // Calling start() again stops the previous session first.
+    }
+    ```
+
+    To preview multiple apps concurrently, create a separate `LocalWebPreviewSession` for each one and assign each a distinct `requestedPort`:
+
+    ```swift
+    let sessionA = LocalWebPreviewSession(
+        configuration: LocalWebPreviewConfiguration(
+            webServer: PreviewWebServerConfiguration(requestedPort: 38888)
+        )
+    )
+    let sessionB = LocalWebPreviewSession(
+        configuration: LocalWebPreviewConfiguration(
+            webServer: PreviewWebServerConfiguration(requestedPort: 38889)
+        )
+    )
+
+    let urlA = try await sessionA.start(app: appA)
+    let urlB = try await sessionB.start(app: appB)
+    ```
+  </Accordion>
+
+  <Accordion title="Partial keyboard mapping">
+    Keyboard input forwarding is handled by `DOMKeyboardMapper`, which translates DOM `keydown` event codes into simulator HID events. Only a subset of DOM key codes are mapped. Any key whose code is not in the map is silently ignored — no error is thrown and no partial input is forwarded.
+
+    This means some keys, particularly special function keys, media keys, and non-standard keys, may not produce any effect in the simulator even when you press them on the preview page.
+
+    If you need a key that is currently unmapped, you can extend `DOMKeyboardMapper` in your own fork or wrapper. There is no public API to register additional key mappings at runtime.
+  </Accordion>
+
+</AccordionGroup>
+
+<Note>
+  If your use case falls outside these boundaries, the right approach is to build a wrapper layer in your own host application rather than expecting SimulatorPreviewKit to expand its scope. The package is intentionally narrow — it gives you a stable, composable foundation that you can extend without taking on the full complexity of `simctl`, private bridge management, and local HTTP serving yourself.
+</Note>

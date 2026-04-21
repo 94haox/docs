@@ -1,0 +1,178 @@
+---
+title: "SimulatorPreviewKit library products and module structure"
+description: "Understand the four library products in SimulatorPreviewKit — what each provides, which layer to depend on, and when you might need a lower-level module."
+---
+
+SimulatorPreviewKit is organized as four library products in a single Swift package. Each product has a clearly bounded responsibility. For most integrations you only need the top-level product, `SimulatorPreviewKit`. The lower-level products are available if you need to replace or extend a specific layer.
+
+<Note>
+Depending directly on `SimulatorPreviewCore`, `SimulatorPreviewBridge`, or `SimulatorPreviewHTTP` is only necessary for advanced customization. These modules rely on Apple's private simulator and HID bridge frameworks, which are not public API and may change across Xcode releases without notice.
+</Note>
+
+## The four library products
+
+<CardGroup cols={2}>
+  <Card title="SimulatorPreviewKit" icon="layer-group">
+    The main product. Re-exports `LocalWebPreviewSession` and the configuration types most integrations need. Depends on all three lower-level modules.
+  </Card>
+  <Card title="SimulatorPreviewCore" icon="server">
+    App bundle validation, `simctl` execution, isolated device set management, and session lifecycle.
+  </Card>
+  <Card title="SimulatorPreviewBridge" icon="camera">
+    Screen capture via Apple's private simulator display bridge, HID input forwarding, and frame production.
+  </Card>
+  <Card title="SimulatorPreviewHTTP" icon="globe">
+    Local HTTP server, embedded web assets, HLS stream endpoints, frame polling endpoint, and input endpoint.
+  </Card>
+</CardGroup>
+
+---
+
+## SimulatorPreviewKit
+
+`SimulatorPreviewKit` is the entry point for virtually every integration. It exposes a narrow surface that composes the three lower-level modules for you.
+
+**Key types:**
+- `LocalWebPreviewSession` — the single object you create and call `start(app:)` on.
+- `LocalWebPreviewConfiguration` — optional configuration for device preference, frame rate, and server port.
+
+**When to depend on it:** Always, unless you are building something that extends only a specific lower-level module without needing the full session facade.
+
+```swift
+// Package.swift
+.product(name: "SimulatorPreviewKit", package: "simulator-preview-kit")
+```
+
+```swift
+import SimulatorPreviewKit
+
+let session = LocalWebPreviewSession()
+let pageURL = try await session.start(app: app)
+```
+
+---
+
+## SimulatorPreviewCore
+
+`SimulatorPreviewCore` handles everything related to the simulator process and the `.app` bundle before any visual output is involved. It has no dependency on AppKit, WebKit, or any UI framework.
+
+**Key types:**
+
+<AccordionGroup>
+  <Accordion title="SimulatorPreviewApp">
+    Wraps an existing `.app` bundle and validates it before use.
+
+    ```swift
+    public struct SimulatorPreviewApp: Equatable, Sendable {
+        public let appBundleURL: URL
+        public let bundleIdentifier: String
+        public let displayName: String
+
+        public init(
+            appBundleURL: URL,
+            bundleIdentifier: String? = nil,
+            displayName: String? = nil
+        ) throws
+    }
+    ```
+
+    On init it verifies the path ends in `.app` and is a directory, reads `Info.plist`, resolves `CFBundleIdentifier`, and infers a display name from `CFBundleDisplayName`, `CFBundleName`, or the file name — in that order.
+  </Accordion>
+
+  <Accordion title="IsolatedSimulatorHostService">
+    Orchestrates `simctl` to create a private device set, boot a simulator, install and launch the app, and tear everything down. This is the type responsible for the "isolated" guarantee — your global simulator state is never modified.
+  </Accordion>
+
+  <Accordion title="SelectedSimulator and IsolatedSimulatorSession">
+    Value types that carry the selected device identity and the live session handle respectively. `IsolatedSimulatorSession` is passed down to `SimulatorPreviewBridge` so the bridge knows which simulator to capture and inject events into.
+  </Accordion>
+
+  <Accordion title="ProcessRunner">
+    A thin wrapper around `Foundation.Process` used by `IsolatedSimulatorHostService` to invoke `xcrun simctl` commands. You can substitute your own runner in tests.
+  </Accordion>
+</AccordionGroup>
+
+**When to depend on it directly:** If you want to manage the simulator session yourself and supply custom frame capture or a different server, you can depend on `SimulatorPreviewCore` alone and build your own pipeline on top of `IsolatedSimulatorHostService`.
+
+```swift
+// Package.swift
+.product(name: "SimulatorPreviewCore", package: "simulator-preview-kit")
+```
+
+---
+
+## SimulatorPreviewBridge
+
+`SimulatorPreviewBridge` is the layer that talks to Apple's private simulator frameworks. It captures the simulator's display output and translates web input events into HID events that the simulator accepts.
+
+**Key types:**
+
+<AccordionGroup>
+  <Accordion title="SimulatorKitDisplayBridge">
+    Uses Apple's private `SimulatorKit` display bridge to read the simulator's framebuffer. Produces raw image data that `PreviewFrameProducer` buffers and serves.
+  </Accordion>
+
+  <Accordion title="SimulatorKitHIDBridge">
+    Uses Apple's private HID bridge to inject touch, scroll, and keyboard events into a running simulator session. Called `prepare(session:)` before the session becomes active and `invalidate()` on teardown.
+  </Accordion>
+
+  <Accordion title="PreviewFrameProducer">
+    Drives `SimulatorKitDisplayBridge` on a timer matching `frameIntervalNanoseconds`. Provides `currentFrame()` (latest cached frame), `currentRenderableFrame()` (for HLS encoding), and `latestFrameEnsuringFresh()` (waits for a new frame if the current one is stale).
+  </Accordion>
+
+  <Accordion title="PreviewInteractionEvent">
+    A `Codable` value type representing a single user interaction (touch down, touch move, touch up, scroll, key down, key up). The HTTP layer decodes these from `POST /input` and passes them to `SimulatorKitHIDBridge.sendInteraction(_:frameSize:)`.
+  </Accordion>
+</AccordionGroup>
+
+**When to depend on it directly:** If you want to use the display bridge or HID bridge without the HTTP server — for example, to render frames in a native AppKit view instead of a web page.
+
+```swift
+// Package.swift
+.product(name: "SimulatorPreviewBridge", package: "simulator-preview-kit")
+```
+
+---
+
+## SimulatorPreviewHTTP
+
+`SimulatorPreviewHTTP` provides the local HTTP server and the embedded web application that runs inside the preview page.
+
+**Key types:**
+
+<AccordionGroup>
+  <Accordion title="SimpleHTTPServer">
+    A minimal HTTP/1.1 server built on top of `Network.framework`. Binds a TCP port, routes requests to registered handlers, and manages connection lifetimes. Has no external dependencies.
+  </Accordion>
+
+  <Accordion title="PreviewWebServer">
+    Composes `SimpleHTTPServer` with all the preview-specific routes: the HTML entry point, CSS and JS assets, HLS playlist and segment endpoints, the frame polling endpoint, and the input ingestion endpoint. Accepts provider closures so the frame and stream data can come from any source.
+  </Accordion>
+
+  <Accordion title="EmbeddedWebAssets">
+    The single-page application (HTML, CSS, JavaScript) compiled into the Swift binary as byte literals. The page handles HLS video playback with automatic fallback to image polling and posts user interactions to `/input`.
+  </Accordion>
+</AccordionGroup>
+
+**When to depend on it directly:** If you want to serve the embedded page from your own server infrastructure, or if you want to add custom routes alongside the default preview endpoints.
+
+```swift
+// Package.swift
+.product(name: "SimulatorPreviewHTTP", package: "simulator-preview-kit")
+```
+
+---
+
+## Dependency graph
+
+```text
+SimulatorPreviewKit
+  ├── SimulatorPreviewCore
+  ├── SimulatorPreviewBridge
+  │     └── SimulatorPreviewCore
+  └── SimulatorPreviewHTTP
+        ├── SimulatorPreviewCore
+        └── SimulatorPreviewBridge
+```
+
+`SimulatorPreviewKit` depends on all three lower-level modules. `SimulatorPreviewBridge` depends on `SimulatorPreviewCore` for the session types it captures from. `SimulatorPreviewHTTP` depends on both `SimulatorPreviewCore` and `SimulatorPreviewBridge`, and accepts frame and stream data through closures so the details of each layer remain encapsulated. `LocalWebPreviewSession` wires all three together.

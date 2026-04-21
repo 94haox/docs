@@ -1,0 +1,89 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "SimulatorPreviewKit",
+  "projectDescription": "A macOS Swift Package that lets host apps launch an isolated iOS Simulator, capture its screen, and display a live interactive preview through a local web page.",
+  "theme": "luma",
+  "primaryColor": "#848c8e",
+  "lightColor": "#11161e",
+  "darkColor": "#cfd0d2",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/overview",
+              "concepts/session-lifecycle",
+              "concepts/modules"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/embedding-preview",
+              "guides/cli-demo",
+              "guides/configuration"
+            ]
+          },
+          {
+            "group": "Troubleshooting",
+            "pages": [
+              "troubleshooting/common-issues",
+              "troubleshooting/limitations"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Public API",
+            "pages": [
+              "api/local-web-preview-session",
+              "api/simulator-preview-app",
+              "api/local-web-preview-configuration",
+              "api/preview-web-server-configuration"
+            ]
+          },
+          {
+            "group": "Web Endpoints",
+            "pages": [
+              "api/web-endpoints"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Launch isolated iOS Simulator sessions without affecting global simulator state",
+    "Capture simulator screen as a live HLS video stream",
+    "Display simulator preview in any web container (WKWebView, browser, etc.)",
+    "Forward touch, scroll, and keyboard events from the web page back to the simulator",
+    "Simple two-type public API: SimulatorPreviewApp + LocalWebPreviewSession",
+    "Configurable frame rate, port, and device selection",
+    "CLI demo tool for quick end-to-end validation"
+  ],
+  "publicApiSurface": [
+    "SimulatorPreviewApp(appBundleURL:bundleIdentifier:displayName:)",
+    "LocalWebPreviewSession(configuration:hostService:)",
+    "LocalWebPreviewSession.start(app:) async throws -> URL",
+    "LocalWebPreviewSession.stop() async",
+    "LocalWebPreviewSession.pageURL() -> URL?",
+    "LocalWebPreviewSession.openSimulatorWindow() throws",
+    "LocalWebPreviewConfiguration(preferredDeviceName:frameIntervalNanoseconds:webServer:)",
+    "PreviewWebServerConfiguration(host:requestedPort:)",
+    "simulator-preview-demo --app --port --device --open --embed --frame-interval-ms"
+  ]
+}
